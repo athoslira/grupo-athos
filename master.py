@@ -9,26 +9,50 @@ MASTER = {
     "PORT": 5001
 }
 
-workers = {}
+workers = {}       # worker_id -> socket
+worker_info = {}   # worker_id -> {"HOST": str, "ELECTION_PORT": int}
 job_queue = []
 
 workers_lock = threading.Lock()
+worker_info_lock = threading.Lock()
 queue_lock = threading.Lock()
 
 job_counter = 0
 
 
-def remove_worker_by_conn(conn):
+def broadcast_peer_list():
+    with worker_info_lock:
+        peer_list = [
+            {"ID": wid, "HOST": info["HOST"], "ELECTION_PORT": info["ELECTION_PORT"]}
+            for wid, info in worker_info.items()
+        ]
+
     with workers_lock:
-        remove_id = None
+        conns = list(workers.values())
+
+    for c in conns:
+        try:
+            send_json(c, {"TASK": "PEER_LIST", "PEERS": peer_list})
+        except Exception as e:
+            print(f"[{MASTER['UUID']}] Erro ao enviar PEER_LIST: {e}")
+
+
+def remove_worker_by_conn(conn):
+    remove_id = None
+
+    with workers_lock:
         for worker_id, worker_conn in workers.items():
             if worker_conn == conn:
                 remove_id = worker_id
                 break
-
         if remove_id:
             del workers[remove_id]
             print(f"[{MASTER['UUID']}] Worker removido: {remove_id}")
+
+    if remove_id:
+        with worker_info_lock:
+            worker_info.pop(remove_id, None)
+        broadcast_peer_list()
 
 
 def handle_client(conn, addr):
@@ -40,23 +64,29 @@ def handle_client(conn, addr):
             if not data:
                 break
 
-            print(f"[{MASTER['UUID']}] Recebido: {data}")
             task = data.get("TASK")
 
             if task == "REGISTER_WORKER":
                 worker_id = data["WORKER_UUID"]
+                election_port = data.get("ELECTION_PORT")
+
                 with workers_lock:
                     workers[worker_id] = conn
-                print(f"[{MASTER['UUID']}] Worker registrado: {worker_id}")
+
+                with worker_info_lock:
+                    worker_info[worker_id] = {
+                        "HOST": addr[0],
+                        "ELECTION_PORT": election_port
+                    }
+
+                print(f"[{MASTER['UUID']}] Worker registrado: {worker_id} ({addr[0]}:{election_port})")
+                broadcast_peer_list()
 
             elif task == "JOB_RESULT":
                 print(f"[{MASTER['UUID']}] Job concluído: {data['JOB_ID']} por {data['WORKER_UUID']}")
 
             elif task == "HEARTBEAT":
-                send_json(conn, {
-                    "TASK": "HEARTBEAT",
-                    "RESPONSE": "ALIVE"
-                })
+                send_json(conn, {"TASK": "HEARTBEAT", "RESPONSE": "ALIVE"})
 
             elif task == "NEW_JOB":
                 with queue_lock:
