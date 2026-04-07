@@ -6,7 +6,7 @@ import shutil
 from protocol import send_json, recv_json
 
 MASTER = {
-    "HOST": "127.0.0.1",
+    "HOST": "10.62.206.212",
     "PORT": 5001
 }
 
@@ -462,10 +462,15 @@ def handle_connection():
             with peers_lock:
                 has_peers = bool(peers)
             close_connection()
-            # Queda abrupta do master (conexão estava ativa e caiu):
-            # dispara eleição imediatamente sem esperar 4 falhas de heartbeat
-            if was_connected and has_peers and not election_in_progress:
-                print(f"[{worker_id}] Master caiu. Disparando eleição...")
+            # Dispara eleição sempre que o master está inacessível e há peers conhecidos.
+            # Isso cobre tanto a queda abrupta (was_connected=True) quanto o caso em
+            # que este worker nunca chegou a conectar ao master atual (was_connected=False)
+            # mas outros workers já conhecem sua existência via PEER_LIST.
+            if has_peers and not election_in_progress:
+                if was_connected:
+                    print(f"[{worker_id}] Master caiu. Disparando eleição...")
+                else:
+                    print(f"[{worker_id}] Master inacessível e peers conhecidos. Disparando eleição...")
                 threading.Thread(target=start_election, daemon=True).start()
 
 
